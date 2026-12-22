@@ -79,6 +79,7 @@ export function createSkillTool(deps: SkillToolDeps): ToolDefinition & { cancelS
         const providerConfig = deps.getProviderConfig?.();
         const result = await executeSkill(skill, args, {
           provider: deps.provider,
+          optimizationPolicy: context?.optimizationPolicy,
           parentRegistry: deps.parentRegistry,
           model: config.model,
           // Spans always come from the same source as the prompt they describe.

@@ -28,6 +28,7 @@ import { baseToolName } from "./skill-utils.js";
 import { createBuiltinToolRegistry, OPTIONAL_TOOL_NAMES } from "../tools/registry-factory.js";
 
 interface SkillExecDeps {
+  readonly optimizationPolicy?: import("../agent/optimization.js").OptimizationPolicy;
   provider: LLMProvider;
   parentRegistry: ToolRegistry;
   model: string;
@@ -263,6 +264,7 @@ export async function executeSkill(
 
     const loop = runAgentLoop({
       provider: deps.provider,
+      optimizationPolicy: deps.optimizationPolicy,
       conversation,
       toolRegistry: registry,
       model,
