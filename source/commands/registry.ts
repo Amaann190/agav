@@ -18,6 +18,7 @@ import { undoCommand } from "./undo.js"
 import { planCommand } from "./plan.js"
 import { debugCommand } from "./debug.js"
 import { searchCommand, searchHistoryCommand } from "./search-history.js"
+import { optimizeCommand } from "./optimize.js"
 import { effortCommand } from "./effort.js"
 import { permissionCommand } from "./permission.js"
 import { loopCommand } from "./loop.js"
@@ -54,6 +55,7 @@ export class CommandRegistry {
     this.register(nameCommand)
     this.register(modelCommand)
     this.register(effortCommand)
+    this.register(optimizeCommand)
     this.register(permissionCommand)
     this.register(exitCommand)
     this.register(detachCommand)

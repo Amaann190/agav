@@ -39,6 +39,8 @@ export function isCommandAllowedMidTurn(name: string, args?: string): boolean {
   const parts = input.split(/\s+/)
   const action = parts[0]!.toLowerCase()
   switch (name) {
+    case "optimize":
+      return /^(lean|beast|status|reset)$/i.test(input)
     case "branch":
     case "agent":
       return input === ""
@@ -81,7 +83,7 @@ export function getMidTurnBlockReason(name: string, args: string): string {
   const input = args.trim()
   const managers = ["job", "schedule", "workflows", "agents", "skills", "history", "search", "search-history", "memory", "resume"]
   if (["customize", "login", "voice"].includes(command)
-    || (command === "model" && !input)
+    || ((command === "model" || command === "optimize") && !input)
     || (!input && managers.includes(command))
     || (command === "skills" && input.toLowerCase() === "marketplace")) {
     return "Cannot open a new UI while working."
@@ -99,6 +101,6 @@ export function formatMidTurnSafeCommands(): string {
     "/agents list", "/skills list|info", "/history list", "/search <query>",
     "/search-history <query>", "/memory list|path", "/undo list", "/plan [list]",
     "/schedule list", "/mcp [list]", "/agent (status only)", "/watch [stop]",
-    "/workflows help|validate|inbox",
+    "/workflows help|validate|inbox", "/optimize lean|beast|status|reset",
   ].join(", ")
 }

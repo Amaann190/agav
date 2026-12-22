@@ -2,7 +2,7 @@ import { EFFORT_LEVELS, expandHome, isEffortLevel, loadConfig, validateProviderI
 import { applyConfigOverrides, describeConfigOverrides, parseConfigOverride, parseOptimizationMode, type ConfigOverride } from "./config/cli-overrides.js";
 import { findClosest } from "./utils/suggestions.js";
 import { parseMaxTurns, parseOllamaPort } from "./utils/cli-args.js";
-import type { OptimizationMode } from "./agent/optimization.js";
+import { resolveOptimizationPolicy, type OptimizationMode } from "./agent/optimization.js";
 import type { LLMProvider } from "./providers/types.js";
 import type { FetchedModel } from "./commands/model.js";
 import type { AgavRunUsage } from "./utils/trajectory.js";
@@ -554,6 +554,7 @@ export async function runPipeMode(
   );
   const iterationsBudget = { remaining: config.maxIterations, total: config.maxIterations };
 
+  const optimizationPolicy = resolveOptimizationPolicy(config);
   const runTurn = async (streamText: boolean): Promise<{ finalText: string; exitCode: number; wroteStreamText: boolean }> => {
     let finalText = "";
     let wroteStreamText = false;
@@ -563,6 +564,7 @@ export async function runPipeMode(
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       madeEdits = false;
       const loop = runAgentLoop({
+        optimizationPolicy,
         provider,
         conversation,
         toolRegistry,

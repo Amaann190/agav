@@ -150,3 +150,46 @@ describe("/effort picker in App", () => {
     } finally { ui.unmount(); }
   });
 });
+
+// Both pickers use the same composer, but optimization must not change effort.
+describe("/optimize in App", () => {
+  const policy = () => vi.mocked(useAgent).mock.calls.at(-1)![11]?.getOptimizationPolicy?.();
+
+  it("cancels without changing the session, then applies a keyboard selection and resets", async () => {
+    const ui = await mount();
+    try {
+      await ui.type("/optimize\r");
+      await vi.waitFor(() => expect(ui.shown("[ ] Save as default")).toBe(true));
+      await ui.send(" ");
+      await vi.waitFor(() => expect(ui.shown("[x] Save as default")).toBe(true));
+      await ui.send("\x1b");
+      await vi.waitFor(() => expect(ui.shown("Save as default")).toBe(false));
+      expect(policy()?.source).toBe("unset");
+      await ui.type("/optimize\r");
+      await vi.waitFor(() => expect(ui.shown("[ ] Save as default")).toBe(true));
+      await ui.send("\x1b[B");
+      await ui.send("\r");
+      await vi.waitFor(() => expect(policy()).toMatchObject({ mode: "beast", source: "session" }));
+      expect(ui.shown("effort: low · ◆ Beast")).toBe(true);
+      await ui.type("/optimize reset\r");
+      await vi.waitFor(() => expect(policy()?.source).toBe("unset"));
+      expect(ui.effort()).toBe("low");
+    } finally { ui.unmount(); }
+  });
+
+  it("shows pending changes without mutating the current turn and applies only the last choice", async () => {
+    const ui = await mount({ isLoading: true });
+    try {
+      const initial = policy();
+      await ui.type("/optimize beast\r");
+      await vi.waitFor(() => expect(ui.shown("◆ Beast (pending)")).toBe(true));
+      await ui.type("/optimize lean\r");
+      await vi.waitFor(() => expect(ui.shown("⚡ Lean (pending)")).toBe(true));
+      expect(initial?.mode).toBeUndefined();
+      expect(Object.isFrozen(initial)).toBe(true);
+      ui.finishTurn();
+      await vi.waitFor(() => expect(ui.shown("(pending)")).toBe(false));
+      expect(policy()?.mode).toBe("lean");
+    } finally { ui.unmount(); }
+  });
+});

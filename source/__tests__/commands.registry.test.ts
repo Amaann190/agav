@@ -142,7 +142,7 @@ describe("commands/registry mid-turn safety", () => {
     const deferred = [
       "agent", "agents", "branch", "clear", "compact", "customize", "deep",
       "effort", "fast", "history", "job", "login", "logout", "mcp", "memory",
-      "model", "new", "permission", "plan", "resume", "schedule", "search",
+      "model", "new", "optimize", "permission", "plan", "resume", "schedule", "search",
       "search-history", "skills", "undo", "voice", "watch", "workflows",
     ];
     const registry = new CommandRegistry();

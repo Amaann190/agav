@@ -1,4 +1,4 @@
-import type { OptimizationPolicy } from "../agent/optimization.js";
+import { isLeanFeature, isOptimizationMode, LEAN_FEATURES, type OptimizationPolicy } from "../agent/optimization.js";
 import type { SessionRuntimeRecord } from "./store.js";
 
 type Execution = Pick<SessionRuntimeRecord, "id" | "generation">;
@@ -19,8 +19,15 @@ export function takeSessionOptimizationPolicy(execution: Execution): Optimizatio
     const payload = JSON.parse(raw);
     const policy = payload?.optimizationPolicy;
     if (payload?.id === execution.id && payload.generation === execution.generation &&
-        policy && typeof policy === "object" && !Array.isArray(policy)) {
-      return Object.freeze(policy) as OptimizationPolicy;
+        policy?.version === 1 && (policy.mode === undefined ? policy.source === "unset" :
+          isOptimizationMode(policy.mode) && ["session", "--optimize", "-c", "user"].includes(policy.source))) {
+      const extra = policy.disabledLeanFeatures;
+      if (extra === undefined) return Object.freeze({ version: 1, mode: policy.mode, source: policy.source });
+      if (Array.isArray(extra) && extra.length > 0 && extra.length <= LEAN_FEATURES.length &&
+          extra.every(isLeanFeature) && new Set(extra).size === extra.length) {
+        return Object.freeze({ version: 1, mode: policy.mode, source: policy.source,
+          disabledLeanFeatures: Object.freeze(LEAN_FEATURES.filter(f => extra.includes(f))) });
+      }
     }
   } catch {
     // Don't include private launch data in diagnostics.

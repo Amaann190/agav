@@ -90,6 +90,7 @@ export function agentToTool(
           output = await executeNativeAgent(agent, task, {
             ...deps,
             optimizationPolicy: context?.optimizationPolicy,
+            attemptLedger: context?.attemptLedger,
             signal: context?.signal ?? deps.getSignal?.(),
             iterationsBudget: deps.getIterationsBudget?.(),
           });

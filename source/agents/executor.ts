@@ -76,6 +76,7 @@ export async function executeNativeAgent(
     provider: LLMProvider;
     config: AgavConfig;
     readonly optimizationPolicy?: OptimizationPolicy;
+    readonly attemptLedger?: import("../agent/attempt-ledger.js").AttemptLedgerRecorder;
     hooks?: AgavHooks;
     signal?: AbortSignal;
     /** Called for each AgentEvent emitted by the child loop, keyed by a per-invocation callId. */
@@ -183,9 +184,16 @@ export async function executeNativeAgent(
     const requestedChildMode = deps.permissionMode ?? (deps.confirmTool ? "ask" : "deny-writes");
     const childPermissionMode = clampPermissionMode(requestedChildMode, deps.config.orgPermissionFloor);
 
+    const childLedger = deps.attemptLedger?.createScope({
+      agentId: callId,
+      parentId: deps.attemptLedger.scope.agentId,
+      defaultPhase: "delegation",
+    });
+
     const loopGenerator = runAgentLoop({
       provider: deps.provider,
       optimizationPolicy,
+      ...(childLedger ? { attemptLedger: childLedger } : {}),
       conversation,
       toolRegistry: childRegistry,
       model,
