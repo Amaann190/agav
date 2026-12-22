@@ -1,7 +1,8 @@
 import { EFFORT_LEVELS, expandHome, isEffortLevel, loadConfig, validateProviderIdleTimeout, setSessionConfigOverrides, type AgavConfig } from "./config/config.js";
-import { applyConfigOverrides, describeConfigOverrides, parseConfigOverride, type ConfigOverride } from "./config/cli-overrides.js";
+import { applyConfigOverrides, describeConfigOverrides, parseConfigOverride, parseOptimizationMode, type ConfigOverride } from "./config/cli-overrides.js";
 import { findClosest } from "./utils/suggestions.js";
 import { parseMaxTurns, parseOllamaPort } from "./utils/cli-args.js";
+import type { OptimizationMode } from "./agent/optimization.js";
 import type { LLMProvider } from "./providers/types.js";
 import type { FetchedModel } from "./commands/model.js";
 import type { AgavRunUsage } from "./utils/trajectory.js";
@@ -11,7 +12,7 @@ import type { SessionExitSummary } from "./utils/turn-summary.js";
 
 const KNOWN_FLAGS = [
   "--help", "-h", "--version", "-v", "--provider", "-p", "--model", "-m",
-  "--effort", "--auto-accept", "-y", "--stream", "--output-schema", "--deny-writes",
+  "--effort", "--optimize", "--auto-accept", "-y", "--stream", "--output-schema", "--deny-writes",
   "--resume", "-r", "--ollama-host", "--ollama-port", "--ollama-endpoint",
   "--cwd", "--ollama-api-key", "--print", "-P", "--permission", "--openai-api", "--max-turns", "--trajectory", "--export-jsonl", "--export-openai",
   "--name", "--search","--provider-idle-timeout","--sandbox-required",
@@ -186,6 +187,13 @@ export function parseArgs(argv: string[]) {
         process.exit(1);
       }
       flags.effort = effort;
+    } else if (arg === "--optimize" || arg.startsWith("--optimize=")) {
+      const mode = parseOptimizationMode(arg === "--optimize" ? argv[++i] : arg.slice("--optimize=".length), "--optimize");
+      if (flags.optimize !== undefined && flags.optimize !== mode) {
+        process.stderr.write("Error: Conflicting --optimize values. Choose lean or beast, not both.\n");
+        process.exit(1);
+      }
+      flags.optimize = mode;
     } else if (arg === "--auto-accept" || arg === "-y") {
       flags.autoAccept = true;
     } else if (arg === "--stream") {
@@ -415,6 +423,26 @@ export function parseArgs(argv: string[]) {
   // These dispatch (and exit) before any session overlay exists, so a -c override
   // would be silently dropped. Reject instead.
   const earlyExit = flags.login ? "login" : flags.logout ? "logout" : flags.job ? "job" : flags.cloud ? "cloud" : flags.mcp ? "mcp" : flags.workflows ? "workflows" : "";
+  const nonAgentCommand = earlyExit || (flags.agents ? "agents" : flags.skills ? "skills" : flags.sessions ? "sessions" : flags.update ? "update" : "");
+  let configOptimizationMode: OptimizationMode | undefined;
+  for (const { path, value } of (flags.configOverrides as ConfigOverride[] | undefined) ?? []) {
+    if (path[0] !== "optimizationMode") continue;
+    const mode = value as OptimizationMode; // already validated by parseConfigOverride
+    if (configOptimizationMode !== undefined && configOptimizationMode !== mode) {
+      process.stderr.write("Error: Conflicting -c optimizationMode values. Choose lean or beast, not both.\n");
+      process.exit(1);
+    }
+    configOptimizationMode = mode;
+  }
+  if (flags.optimize !== undefined && configOptimizationMode !== undefined && flags.optimize !== configOptimizationMode) {
+    process.stderr.write("Error: --optimize and -c optimizationMode conflict. Choose lean or beast, not both.\n");
+    process.exit(1);
+  }
+  if ((flags.optimize !== undefined || configOptimizationMode !== undefined) && (nonAgentCommand || flags.revokeWindowsSandbox)) {
+    const option = flags.optimize === undefined ? "-c optimizationMode" : "--optimize";
+    process.stderr.write(`Error: ${option} is not supported with "agav ${nonAgentCommand || "--revoke-windows-sandbox"}". Use it for interactive, run, or print mode.\n`);
+    process.exit(1);
+  }
   if (earlyExit && flags.configOverrides?.length) {
     const keys = (flags.configOverrides as ConfigOverride[]).map((o) => o.path.join(".")).join(", ");
     const hint = flags.login ? " Use --control-plane <url> to choose the control plane." : "";
@@ -777,6 +805,13 @@ export async function main() {
     --name <title>       Set initial name for the session
     --cwd <dir>          Set the working directory for the session
     --effort             Reasoning effort: minimal, low, medium, high, or max (default: high)
+    --optimize <lean|beast>
+                         Select this invocation's optimization mode (interactive, run, or print).
+                         Lean minimizes cost; Beast may spend more to verify thoroughly.
+                         Also accepts --optimize=<mode> or -c optimizationMode=<mode>.
+                         Conflicting selections are rejected. Flags are never saved.
+                         Without a flag, uses ~/.agav/config.json (never workspace config);
+                         unset preserves existing behavior.
     --ollama-host        Ollama host (default: localhost)
     --ollama-port        Ollama port (default: 11434)
     --ollama-endpoint    Full Ollama base URL, e.g. http://192.168.1.5:11434
@@ -1037,6 +1072,9 @@ export async function main() {
 
   tempOutputManager.pruneStale();
 
+  // Validate the trusted user preference before startup can make network requests.
+  const config = await loadConfig();
+
   // Auto-update check (silent on failure, skipped in CI/pipe mode)
   try {
     const { checkAndUpdate } = await import("./utils/auto-update.js");
@@ -1056,7 +1094,6 @@ export async function main() {
     }
   }
 
-  const config = await loadConfig();
   const keybindings = await loadKeybindings();
 
   // -c/--config: session-only overlays over config files/env. Provider/model overrides
@@ -1068,13 +1105,18 @@ export async function main() {
   const providerBeforeOverrides = config.provider;
   const modelBeforeOverrides = config.model;
 
-  if (configOverrides?.length) {
-    // Register the session overlay so later loadConfig() consumers (tools, marketplace) see -c too.
+  const optimize = flags.optimize as OptimizationMode | undefined;
+  const invocationOverrides: ConfigOverride[] = [...(configOverrides ?? [])];
+  if (optimize !== undefined) {
+    invocationOverrides.push({ path: ["optimizationMode"], value: optimize, optimizationSource: "--optimize" });
+  }
+  if (invocationOverrides.length) {
+    // Keep both invocation settings visible to later loadConfig() consumers.
     setSessionConfigOverrides({
-      entries: configOverrides,
-      apply: (cfg) => applyConfigOverrides(cfg, configOverrides),
+      entries: invocationOverrides,
+      apply: (cfg) => applyConfigOverrides(cfg, invocationOverrides),
     });
-    applyConfigOverrides(config, configOverrides);
+    applyConfigOverrides(config, invocationOverrides);
     // Same as loadConfig's tail: an override may carry a raw `~`.
     if (config.vertexAICredentialsPath) {
       config.vertexAICredentialsPath = expandHome(config.vertexAICredentialsPath);
@@ -1085,7 +1127,7 @@ export async function main() {
     applyOrgConfig(config, org.config);
     applyGatewayToken(config, org.config, org.gatewayToken);
     // Interactive only; print/run output stays machine-readable.
-    if (!flags.print && !flags.run && process.stdin.isTTY) {
+    if (configOverrides?.length && !flags.print && !flags.run && process.stdin.isTTY) {
       process.stderr.write(dim(`  session overrides: ${describeConfigOverrides(configOverrides)}\n`));
     }
   }

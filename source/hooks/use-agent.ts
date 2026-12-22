@@ -7,6 +7,7 @@ import type { RetryStatus } from "../components/streaming-response.js";
 import type { LLMProvider, ContentBlock, InvocationReason, Message, ToolSchema } from "../providers/types.js";
 import type { AgavConfig } from "../config/config.js";
 import { ConversationState, type SessionExportContext } from "../agent/conversation.js";
+import { resolveOptimizationPolicy, type OptimizationPolicy } from "../agent/optimization.js";
 import { runAgentLoop, type AgentEvent } from "../agent/loop.js";
 import { clampPermissionMode } from "../config/org-config.js";
 import { isAuthFailure, rejectedKeyHint } from "../config/startup.js";
@@ -369,6 +370,11 @@ function clockPaced<T>(apply: (value: T) => void) {
   return Object.assign(set, { queue, cancel });
 }
 
+export interface UseAgentOptions {
+  /** Read the latest selection when a new turn is admitted, not at render time. */
+  getOptimizationPolicy?: () => OptimizationPolicy;
+}
+
 /** Own the agent lifecycle, conversation state, tool events, persistence, and confirmations. */
 export function useAgent(
   provider: LLMProvider | null,
@@ -382,6 +388,7 @@ export function useAgent(
   resumePermissionMode?: AgavConfig["permissionMode"],
   resumeUsageAttribution?: UsageAttribution,
   resumeExportContext?: SessionExportContext,
+  options?: UseAgentOptions,
 ): UseAgentReturn {
   const { resetDisplay } = useApp();
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
@@ -486,7 +493,7 @@ export function useAgent(
     outputTokens: resumeTokenUsage?.outputTokens ?? 0,
   });
   const sessionEditedFilesRef = useRef(new Set<string>());
-  const [planContinueMsg, setPlanContinueMsg] = useState<{ text: string; epoch: number } | null>(null);
+  const [planContinueMsg, setPlanContinueMsg] = useState<{ text: string; epoch: number; optimizationPolicy: OptimizationPolicy } | null>(null);
   const requestEpochRef = useRef(0);
   const sessionRevisionRef = useRef(0);
   const continuationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -678,6 +685,10 @@ export function useAgent(
   const submitPendingRef = useRef(false);
   const configRef = useRef(config);
   configRef.current = config;
+  const getOptimizationPolicyRef = useRef(options?.getOptimizationPolicy);
+  getOptimizationPolicyRef.current = options?.getOptimizationPolicy;
+  const captureOptimizationPolicy = useCallback(() =>
+    getOptimizationPolicyRef.current?.() ?? resolveOptimizationPolicy(configRef.current), []);
 
   // Wire confirmation state to the UI and inject the subagent tool only when a provider exists.
   useEffect(() => {
@@ -1277,7 +1288,7 @@ export function useAgent(
 
   /** Start a new agent turn, wiring UI events to loop events and persisting results on completion. */
   const submit = useCallback(
-    async (input: string, extraBlocks?: ContentBlock[], displayText?: string, followUpMessages?: DisplayMessage[], invocationReason?: InvocationReason, skillInvocation?: { name: string; arguments: string }, isAutoContinuation = false, isIntervention = false): Promise<boolean> => {
+    async (input: string, extraBlocks?: ContentBlock[], displayText?: string, followUpMessages?: DisplayMessage[], invocationReason?: InvocationReason, skillInvocation?: { name: string; arguments: string }, isAutoContinuation = false, isIntervention = false, continuationPolicy?: OptimizationPolicy): Promise<boolean> => {
       if (attachmentRef.current.live) {
         setError("This session is executing in a background worker. Answer its pending approval or wait for completion.");
         return false;
@@ -1291,6 +1302,7 @@ export function useAgent(
 
       const trimmed = input.trim();
       if (!trimmed) return false;
+      const optimizationPolicy = continuationPolicy ?? captureOptimizationPolicy();
       if (!isAutoContinuation) invalidateContinuation();
       const requestEpoch = requestEpochRef.current;
       const sessionRevision = sessionRevisionRef.current;
@@ -1528,6 +1540,7 @@ export function useAgent(
             for await (const event of provider.stream({
               model: config.model,
               messages: planMessages,
+              optimizationPolicy,
               systemPrompt: planPrompt,
               effort: config.effort,
               maxTokens: config.maxTokens,
@@ -1626,7 +1639,7 @@ export function useAgent(
               const record = await startInteractiveSessionWorker({ ...config, systemPrompt: effectiveSystemPrompt }, turnConversation, {
                 id: sessionIdRef.current ?? undefined,
                 previousGeneration: previousExecutionRef.current,
-                permissionMode: getEffectivePermissionMode(), iterationsBudget, systemPromptSegments,
+                permissionMode: getEffectivePermissionMode(), iterationsBudget, systemPromptSegments, optimizationPolicy,
                 // The session's usage so far, including requests made here before launch
                 // (planning), as a pair; the worker adds its own requests to it.
                 ...(hasRecordedUsage(tokenUsageRef.current) || usageAttributionRef.current
@@ -1681,6 +1694,7 @@ export function useAgent(
 
           const loop = runAgentLoop({
             provider,
+            optimizationPolicy,
             liveToolOutput: true,
             conversation: turnConversation,
             toolRegistry: toolRegistryRef.current,
@@ -1997,7 +2011,7 @@ export function useAgent(
                   }
 
                   setActivePlan(latestPlan);
-                  setPlanContinueMsg({ text: `Do Step ${next.id} only: ${next.title}. Mark it in_progress, do the work, mark it done, then end your response silently — no commentary about stopping or pausing.`, epoch: requestEpoch });
+                  setPlanContinueMsg({ text: `Do Step ${next.id} only: ${next.title}. Mark it in_progress, do the work, mark it done, then end your response silently — no commentary about stopping or pausing.`, epoch: requestEpoch, optimizationPolicy });
                 }).catch(() => { });
                 break;
               }
@@ -2106,7 +2120,7 @@ export function useAgent(
       })();
       return true;
     },
-    [provider, config, isLoading, activePlan, saveNow, invalidateContinuation, leaveFinishedAttachment],
+    [provider, config, isLoading, activePlan, saveNow, invalidateContinuation, leaveFinishedAttachment, captureOptimizationPolicy],
   );
 
   /** Submit a query directly to a named agent, bypassing the main LLM. */
@@ -2122,6 +2136,7 @@ export function useAgent(
         return false;
       }
       if (submitPendingRef.current || interventionPendingRef.current) return false;
+      const optimizationPolicy = captureOptimizationPolicy();
       invalidateContinuation();
       const requestEpoch = requestEpochRef.current;
       const sessionRevision = sessionRevisionRef.current;
@@ -2190,6 +2205,7 @@ export function useAgent(
 
           const result = await executeTargetedAgent(resolved.agent, query, {
             provider,
+            optimizationPolicy,
             config: configRef.current,
             signal: abortController.signal,
             onProgressUpdate: async (callId, event) => {
@@ -2262,7 +2278,7 @@ export function useAgent(
 
       return true;
     },
-    [provider, config, saveNow, invalidateContinuation, leaveFinishedAttachment],
+    [provider, config, saveNow, invalidateContinuation, leaveFinishedAttachment, captureOptimizationPolicy],
   );
 
   /** Reload agents from disk and rebuild the targeting slash commands. */
@@ -2279,14 +2295,14 @@ export function useAgent(
 
   useEffect(() => {
     if (!isLoading && planContinueMsg && planContinueMsg.epoch === requestEpochRef.current) {
-      const { text: msg, epoch } = planContinueMsg;
+      const { text: msg, epoch, optimizationPolicy } = planContinueMsg;
       const stepMatch = msg.match(/Step (\d+) only: (.+?)\./);
       const displayText = stepMatch ? `▸ Plan step ${stepMatch[1]}` : "▸ Continuing plan...";
       setPlanContinueMsg(null);
       continuationTimerRef.current = setTimeout(() => {
         continuationTimerRef.current = null;
         if (epoch !== requestEpochRef.current || submitPendingRef.current || interventionPendingRef.current) return;
-        void submit(msg, undefined, displayText, undefined, undefined, undefined, true);
+        void submit(msg, undefined, displayText, undefined, undefined, undefined, true, false, optimizationPolicy);
       }, 100);
     }
   }, [isLoading, planContinueMsg, submit]);
