@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { ToolDefinition, ToolResult } from "./types.js";
+import type { ToolContext, ToolDefinition, ToolResult } from "./types.js";
 import type { LLMProvider } from "../providers/types.js";
 import type { ToolRegistry } from "./registry.js";
 import type { ConfirmationQueue } from "../agent/confirmation-queue.js";
@@ -112,7 +112,7 @@ export function createSubagentTool(deps: SubagentToolDeps): ToolDefinition & { c
       },
     },
 
-    async execute(input: Record<string, unknown>): Promise<ToolResult> {
+    async execute(input: Record<string, unknown>, context?: ToolContext): Promise<ToolResult> {
       const title = String(input.title ?? "Subagent");
       const task = String(input.task ?? "");
       if (!task) {
@@ -314,6 +314,7 @@ export function createSubagentTool(deps: SubagentToolDeps): ToolDefinition & { c
 
         const loop = runAgentLoop({
           provider: childProvider,
+          optimizationPolicy: context?.optimizationPolicy,
           conversation,
           toolRegistry: childRegistry,
           model: childModel,
