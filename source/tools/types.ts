@@ -21,6 +21,8 @@ export interface ToolResult {
 }
 
 export interface ToolContext {
+  /** Turn snapshot supplied by the host, never by tool arguments. */
+  readonly optimizationPolicy?: import("../agent/optimization.js").OptimizationPolicy;
   env?: Record<string, string>;
   signal?: AbortSignal;
   /** Trusted host policy; never populated from model arguments. */

@@ -5,6 +5,7 @@ import type {
   ContentBlock,
   Message,
 } from "../providers/types.js";
+import { resolveOptimizationPolicy, type OptimizationPolicy } from "./optimization.js";
 import type { ConversationState } from "./conversation.js";
 import type { ToolRegistry } from "../tools/registry.js";
 import { clampPermissionMode } from "../config/org-config.js";
@@ -261,6 +262,7 @@ import { boundToolResult } from "../utils/tool-output.js";
 import { checkWrite, formatWorkspaceWarning } from "../utils/workspace-guard.js";
 
 interface LoopParams {
+  readonly optimizationPolicy?: OptimizationPolicy;
   provider: LLMProvider;
   conversation: ConversationState;
   toolRegistry: ToolRegistry;
@@ -461,6 +463,7 @@ export async function* runAgentLoop(
   params: LoopParams,
 ): AsyncGenerator<AgentEvent> {
   const { provider, conversation, toolRegistry, model, systemPrompt, effort, maxTokens, signal, confirmTool } = params;
+  const optimizationPolicy = params.optimizationPolicy ?? resolveOptimizationPolicy({});
   let permissionMode = params.permissionMode ?? "ask";
   let testRepairAttempts = 0;
   const MAX_REPAIR_ATTEMPTS = 3;
@@ -532,6 +535,7 @@ export async function* runAgentLoop(
       for await (const event of provider.stream({
         model,
         messages: msgs,
+        optimizationPolicy,
         systemPrompt: SUMMARY_SYSTEM_PROMPT,
         effort,
         maxTokens: 2048,
@@ -784,7 +788,7 @@ export async function* runAgentLoop(
           continuationReserved = false;
           settleReservation();
         }
-        for await (const event of provider.stream(request)) {
+        for await (const event of provider.stream({ ...request, optimizationPolicy })) {
           resetIdleTimer();
 
           if (attemptController.signal.aborted) {
@@ -1185,6 +1189,7 @@ export async function* runAgentLoop(
       const execPromise = Promise.all(
         entries.map(async (entry) => {
           const result = await toolRegistry.execute(entry.name, entry.input, {
+            optimizationPolicy,
             signal,
             ...(entry.name === "run_command" && params.liveToolOutput === true ? { onOutput: outputForwarder.forCall(entry.id) } : {}),
             ...(dispatchContext ? { conversation: dispatchContext, systemPrompt, systemPromptSegments: attribution?.systemPromptSegments, permissionMode } : {}),
